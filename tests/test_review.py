@@ -33,7 +33,9 @@ def test_continuous_baseline_uses_five_percent_per_open_tail():
 
 def test_peer_scores_sum_to_zero_and_halve_for_distributions():
     probs = [0.9, 0.5, 0.2]
-    scores = [peer_score(p, [q for j, q in enumerate(probs) if j != i], "binary") for i, p in enumerate(probs)]
+    scores = [
+        peer_score(p, [q for j, q in enumerate(probs) if j != i], "binary") for i, p in enumerate(probs)
+    ]
     assert sum(scores) == pytest.approx(0)
     assert peer_score(0.9, [0.45], "binary") == pytest.approx(100 * math.log(2))
     assert peer_score(0.9, [0.45], "numeric") == pytest.approx(50 * math.log(2))
@@ -45,7 +47,10 @@ def test_outcome_index_follows_the_platform(question):
     assert outcome_index("200", q) == 200 and outcome_index("200.1", q) == 201 and outcome_index("-1", q) == 0
     assert outcome_index("below_lower_bound", q) == 0 and outcome_index("above_upper_bound", q) == 201
     assert outcome_index("10.5", q) == 11
-    assert outcome_index("yes", question("binary")) == 1 and outcome_index("annulled", question("binary")) is None
+    assert (
+        outcome_index("yes", question("binary")) == 1
+        and outcome_index("annulled", question("binary")) is None
+    )
     mc = question("multiple_choice")
     assert outcome_index(mc.options[2], mc) == 2
 
@@ -72,17 +77,43 @@ def resolved(metaculus, clock, tmp_path):
     never["question"].update(id=899, status="resolved", resolution="yes")
     metaculus.tournaments["test-cup"] = [*posts, never]
     cfg = load_config(env={"METACULUS_TOKEN": FakeMetaculus.TOKEN})
-    tournaments = tuple(replace(t, slug="test-cup" if i == 0 else t.slug, enabled=i == 0) for i, t in enumerate(cfg.tournaments))
-    return replace(cfg, tournaments=tournaments, endpoints={"metaculus": metaculus.url + "/api"}, record_dir=tmp_path / "track_record")
+    tournaments = tuple(
+        replace(t, slug="test-cup" if i == 0 else t.slug, project_id=None, enabled=i == 0)
+        for i, t in enumerate(cfg.tournaments)
+    )
+    return replace(
+        cfg,
+        tournaments=tournaments,
+        endpoints={"metaculus": metaculus.url + "/api"},
+        record_dir=tmp_path / "track_record",
+    )
 
 
 def test_review_writes_a_track_record(resolved, clock):
     summary = review(resolved, clock=clock)
     rows = list(csv.DictReader((resolved.record_dir / "scores.csv").open()))
     assert [r["question_id"] for r in rows] == ["800", "801", "802"]
-    assert rows[0]["forecast"] == "0.900" and rows[0]["resolution"] == "yes" and rows[0]["spot_peer"] == "21.50"
+    assert (rows[0]["forecast"], rows[0]["brier"], rows[0]["spot_peer"]) == ("0.900", "0.0100", "21.50")
     assert summary["questions"] == 3 and summary["spot_peer_total"] == pytest.approx(-34.5)
     assert summary["brier"] == pytest.approx((0.01 + 0.04 + 0.49) / 3, abs=1e-4)
+
+
+def test_the_public_record_repeats_nothing_of_the_question(resolved, clock):
+    """Metaculus's terms do not allow republishing its content, and the record goes to a public repository."""
+    review(resolved, clock=clock)
+    text = "".join(p.read_text() for p in resolved.record_dir.iterdir())
+    assert "Resolved" not in text and "title" not in text and "resolution" not in text
+
+
+def test_review_asks_only_for_questions_this_bot_has_forecast(resolved, clock, metaculus):
+    review(resolved, clock=clock)
+    asked = [r["query"] for r in metaculus.requests if r["path"].endswith("/posts/")]
+    assert asked and all(q["forecaster_id"] == ["7"] and q["statuses"] == ["resolved"] for q in asked)
+
+
+def test_review_works_without_the_account_endpoint(resolved, clock, metaculus):
+    metaculus.fault("/users/me/", *[(403, {"detail": "not available"})] * 20)
+    assert review(resolved, clock=clock)["questions"] == 3
 
 
 def test_review_is_stable_when_repeated(resolved, clock):

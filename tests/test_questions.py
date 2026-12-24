@@ -7,6 +7,7 @@ import math
 
 import pytest
 from conftest import MANTIC, RECORDED, TYPES, recorded_post
+from fakes import hide_like_the_gateway
 
 from forecast_bot.questions import SkippedPost, parse_post
 
@@ -19,6 +20,15 @@ def test_recorded_posts_parse(kind):
     assert q.title == raw["title"] and q.resolution_criteria == raw["resolution_criteria"]
     assert q.close_time.tzinfo is not None
     assert q.url == f"https://www.metaculus.com/questions/{q.post_id}/"
+
+
+@pytest.mark.parametrize("kind", TYPES)
+def test_nothing_hidden_by_the_api_gateway_is_needed(kind):
+    post = recorded_post(kind)
+    full = parse_post(post, "cup")[0]
+    shown = {**post, "question": hide_like_the_gateway(post["question"])}
+    assert shown["question"]["aggregations"] is None and shown["question"]["possibilities"] is None
+    assert parse_post(shown, "cup")[0] == full
 
 
 def test_bins_default_to_200_and_discrete_keeps_its_own():
@@ -76,7 +86,10 @@ def test_unknown_question_type_is_skipped():
 def test_community_prediction_never_reaches_the_models():
     """The rules forbid copying it, so it must not be in anything a model reads."""
     post = recorded_post("binary")
-    post["question"]["aggregations"]["recency_weighted"]["latest"] = {"centers": [0.123456], "means": [0.654321]}
+    post["question"]["aggregations"]["recency_weighted"]["latest"] = {
+        "centers": [0.123456],
+        "means": [0.654321],
+    }
     text = parse_post(post, "cup")[0].as_text()
     assert "0.123456" not in text and "0.654321" not in text and "community" not in text.lower()
 

@@ -9,7 +9,9 @@ from forecast_bot.budget import Budget, Limits, Model
 from forecast_bot.llm import LLM, NoModelAvailable
 from forecast_bot.state import State
 
-FIRST = Model(id="gemini-first", provider="gemini", roles=("agent", "forecast"), rpm=100, daily=50, thinking="high")
+FIRST = Model(
+    id="gemini-first", provider="gemini", roles=("agent", "forecast"), rpm=100, daily=50, thinking="high"
+)
 SECOND = Model(id="gemini-second", provider="gemini", roles=("forecast",), rpm=100, daily=50)
 OPEN = Model(id="vendor/model:free", provider="openrouter", roles=("forecast",), rpm=100, daily=50)
 SEARCH = Model(id="gemini-search", provider="gemini", roles=("search",), rpm=100, daily=50)
@@ -47,6 +49,65 @@ def test_gemini_request_shape(build, llm_server):
     assert [c["role"] for c in body["contents"]] == ["user", "model", "user"]
     assert body["systemInstruction"]["parts"][0]["text"] == "be careful"
     assert body["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "high"}
+    assert "tools" not in body and body["generationConfig"]["responseMimeType"] == "application/json"
+
+
+PYTHON = "You can run Python."
+
+
+def code_reply(text, reason="STOP"):
+    """What the API returns after running code: the code, its output and the answer are separate parts."""
+    reply = gemini_reply(text)
+    candidate = reply["candidates"][0]
+    candidate["content"]["parts"] = [
+        {"executableCode": {"language": "PYTHON", "code": "print({'not': 'the answer'})"}},
+        {"codeExecutionResult": {"outcome": "OUTCOME_OK", "output": '{"not": "the answer"}'}},
+        *([{"text": text}] if text else []),
+    ]
+    candidate["finishReason"] = reason
+    return reply
+
+
+def test_python_runs_at_google_and_only_the_final_text_counts(build, llm_server):
+    llm = build(script=lambda m, p, b: code_reply("final"))
+    reply = llm.complete("forecast", "be careful", ASK, python=PYTHON)
+    assert reply.text == "final" and reply.python
+    body = llm_server.requests[0]["body"]
+    assert body["tools"] == [{"code_execution": {}}] and "responseMimeType" not in body["generationConfig"]
+    assert body["systemInstruction"]["parts"][0]["text"] == f"be careful\n\n{PYTHON}"
+
+
+def test_a_model_that_refuses_python_is_asked_without_it_from_then_on(build, llm_server):
+    refusal = 400, {"error": {"code": 400, "message": "The requested feature is not supported here."}}
+    llm = build([FIRST], script=lambda m, p, b: refusal if b.get("tools") else "plain")
+    for _ in range(2):
+        reply = llm.complete("forecast", "s", ASK, python=PYTHON)
+        assert reply.text == "plain" and not reply.python
+    assert [bool(r["body"].get("tools")) for r in llm_server.requests] == [True, False, False]
+    assert PYTHON not in llm_server.requests[1]["body"]["systemInstruction"]["parts"][0]["text"], (
+        "a model without the tool must not be told that it has one"
+    )
+
+
+def test_a_python_run_without_an_answer_is_repeated_without_it(build, llm_server):
+    def script(model, prompt, body):
+        return code_reply("", reason="TOO_MANY_TOOL_CALLS") if body.get("tools") else "plain"
+
+    llm = build([FIRST], script=script)
+    assert llm.complete("forecast", "s", ASK, python=PYTHON).text == "plain"
+    llm.complete("forecast", "s", ASK, python=PYTHON)
+    asked = [bool(r["body"].get("tools")) for r in llm_server.requests]
+    assert asked == [True, False, True, False], "one failed run is not a refusal"
+
+
+def test_other_providers_are_never_offered_python(build, llm_server):
+    llm = build([OPEN], script=lambda m, p, b: "ok")
+    assert not llm.complete("forecast", "sys", ASK, python=PYTHON).python
+    body = llm_server.requests[0]["body"]
+    assert "tools" not in body and PYTHON not in body["messages"][0]["content"]
+    llm = build([OPEN, FIRST], script=lambda m, p, b: "" if m == OPEN.id else "next")
+    assert llm.complete("forecast", "sys", ASK, python=PYTHON).text == "next"
+    assert llm_server.count("POST", "/chat/completions") == 2, "nothing to repeat without Python there"
 
 
 def test_openrouter_request_shape_and_free_only(build, llm_server):
@@ -102,7 +163,9 @@ def test_daily_quota_switches_model_at_once_and_is_remembered(build, llm_server,
 
 def test_unsupported_thinking_setting_is_dropped_not_fatal(build, llm_server):
     llm = build(script=lambda m, p, b: "ok")
-    llm_server.fault("gemini-first", (400, {"error": {"message": "Thinking level is not supported for this model."}}))
+    llm_server.fault(
+        "gemini-first", (400, {"error": {"message": "Thinking level is not supported for this model."}})
+    )
     assert llm.complete("agent", "s", ASK).text == "ok"
     assert "thinkingConfig" not in llm_server.requests[-1]["body"]["generationConfig"]
     llm.complete("agent", "s", ASK)
@@ -131,12 +194,18 @@ def test_empty_or_blocked_answers_move_on_to_the_next_model(build, broken):
 
 
 def test_openrouter_error_inside_a_200_reply(build):
-    llm = build([OPEN, SECOND], script=lambda m, p, b: {"error": {"code": 502, "message": "upstream"}} if ":free" in m else "ok")
+    llm = build(
+        [OPEN, SECOND],
+        script=lambda m, p, b: {"error": {"code": 502, "message": "upstream"}} if ":free" in m else "ok",
+    )
     assert llm.complete("forecast", "s", ASK).model == "gemini-second"
 
 
 def test_a_reported_cost_stops_everything(build, llm_server):
-    answer = {"choices": [{"message": {"content": "ok"}}], "usage": {"prompt_tokens": 1, "completion_tokens": 1, "cost": 0.002}}
+    answer = {
+        "choices": [{"message": {"content": "ok"}}],
+        "usage": {"prompt_tokens": 1, "completion_tokens": 1, "cost": 0.002},
+    }
     llm = build([OPEN, SECOND], script=lambda m, p, b: answer)
     with pytest.raises(NoModelAvailable, match="cost"):
         llm.complete("forecast", "s", ASK)
@@ -166,7 +235,9 @@ def test_search_returns_sources_and_rejects_ungrounded_answers(build, llm_server
     chunks = [("https://vertexaisearch.cloud.google.com/grounding-api-redirect/abc", "example.org")]
     llm = build([SEARCH], script=lambda m, p, b: gemini_reply("- fact", chunks=chunks))
     reply = llm.search("latest value")
-    assert reply.sources == [("https://vertexaisearch.cloud.google.com/grounding-api-redirect/abc", "example.org")]
+    assert reply.sources == [
+        ("https://vertexaisearch.cloud.google.com/grounding-api-redirect/abc", "example.org")
+    ]
     assert llm_server.requests[0]["body"]["tools"] == [{"google_search": {}}]
     llm = build([SEARCH], script=lambda m, p, b: gemini_reply("from memory", chunks=[]))
     with pytest.raises(NoModelAvailable, match="no sources"):
@@ -186,3 +257,46 @@ def test_run_limit_is_reported_as_no_model(build):
     llm.complete("agent", "s", ASK)
     with pytest.raises(NoModelAvailable, match="run"):
         llm.complete("agent", "s", ASK)
+
+
+def test_a_refused_key_is_reported_as_such(build, llm_server):
+    from forecast_bot.llm import BadKey
+
+    llm = build()
+    llm_server.fault(
+        "/models", (400, {"error": {"message": "API key not valid. Please pass a valid API key."}})
+    )
+    with pytest.raises(BadKey, match="GEMINI_API_KEY"):
+        llm.discover()
+    assert llm.available("forecast") == []
+
+
+def test_newer_flash_models_stand_in_when_too_few_are_left(build, llm_server):
+    llm = build()
+    llm_server.models = [
+        "gemini-5-flash",
+        "gemini-5-flash-image",
+        "gemini-5-flash-live",
+        "gemini-6-pro",
+        "text-embedding-9",
+    ]
+    llm.discover()
+    assert [m.id for m in llm.available("agent")] == ["gemini-5-flash"], (
+        "only plain text flash models qualify"
+    )
+
+
+def test_json_mode_is_dropped_when_a_model_refuses_it(build, llm_server):
+    llm = build([SECOND], script=lambda m, p, b: "{}")
+    llm_server.fault(
+        "gemini-second", (400, {"error": {"message": "JSON mode is not enabled for this model"}})
+    )
+    assert llm.complete("forecast", "s", ASK).text == "{}"
+    assert "responseMimeType" not in llm_server.requests[-1]["body"]["generationConfig"]
+
+
+def test_a_model_that_keeps_failing_is_dropped_for_the_run(build, llm_server):
+    llm = build(script=lambda m, p, b: (503, {}) if m == "gemini-first" else "ok")
+    for _ in range(4):
+        assert llm.complete("forecast", "s", ASK).model == "gemini-second"
+    assert llm_server.count("POST", "gemini-first") == 8, "two full rounds of four tries, then no more"

@@ -1,0 +1,10 @@
+name = "forecast-bot-timer"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = false
+
+[vars]
+GITHUB_REPO = "YOUR-GITHUB-NAME/forecast-bot"
+
+[triggers]
+crons = ["1,16,31,46 * * * *"]

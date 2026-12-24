@@ -27,15 +27,22 @@ def fire(tmp_path, status=204, env=None):
     module = tmp_path / "worker.mjs"
     module.write_text((ROOT / "dispatcher" / "worker.js").read_text())
     script.write_text(HARNESS % (json.dumps(module.as_uri()), status, json.dumps(env)))
-    return json.loads(subprocess.run(["node", script], capture_output=True, text=True, check=True, timeout=30).stdout)
+    return json.loads(
+        subprocess.run(["node", script], capture_output=True, text=True, check=True, timeout=30).stdout
+    )
 
 
 def test_it_starts_the_forecast_workflow(tmp_path):
     out = fire(tmp_path)
     assert out["error"] is None
     call = out["calls"][0]
-    assert call["url"] == "https://api.github.com/repos/me/forecast-bot/actions/workflows/forecast.yml/dispatches"
-    assert call["init"]["headers"]["Authorization"] == "Bearer tok" and json.loads(call["init"]["body"]) == {"ref": "main"}
+    assert (
+        call["url"]
+        == "https://api.github.com/repos/me/forecast-bot/actions/workflows/forecast.yml/dispatches"
+    )
+    assert call["init"]["headers"]["Authorization"] == "Bearer tok" and json.loads(call["init"]["body"]) == {
+        "ref": "main"
+    }
 
 
 def test_failures_are_visible_but_do_not_leak_the_token(tmp_path):

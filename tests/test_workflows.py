@@ -46,7 +46,9 @@ def test_secrets_appear_only_in_step_env(name):
 def test_no_untrusted_trigger_and_no_shell_injection(name):
     data = load(name)
     assert not {"pull_request_target", "pull_request", "issue_comment", "issues"} & set(data["on"])
-    assert not any("${{" in str(s.get("run", "")) for s in steps(data)), "expressions go through env, not into the shell"
+    assert not any("${{" in str(s.get("run", "")) for s in steps(data)), (
+        "expressions go through env, not into the shell"
+    )
 
 
 def test_ci_needs_no_secrets():
@@ -82,7 +84,9 @@ def test_dependencies_are_installed_from_a_hashed_lock_file():
     lock = (ROOT / "requirements.lock").read_text()
     assert "--hash=sha256:" in lock
     for name in ("forecast.yml", "test-run.yml", "review.yml"):
-        assert any("--require-hashes -r requirements.lock" in str(s.get("run", "")) for s in steps(load(name)))
+        assert any(
+            "--require-hashes -r requirements.lock" in str(s.get("run", "")) for s in steps(load(name))
+        )
 
 
 def test_readme_documents_every_secret():
@@ -94,6 +98,13 @@ def test_readme_documents_every_secret():
 
 def test_no_personal_details_in_the_repository():
     for path in ROOT.rglob("*"):
-        if path.is_file() and ".git/" not in str(path) and path.suffix in {".py", ".md", ".toml", ".yml", ".js", ".txt"}:
+        if (
+            path.is_file()
+            and ".git/" not in str(path)
+            and path.suffix in {".py", ".md", ".toml", ".yml", ".js", ".txt"}
+        ):
             text = path.read_text(errors="ignore")
-            assert not re.search(r"gho_|ghp_|github_pat_[A-Za-z0-9]|AIza[0-9A-Za-z_-]{30}", text), path
+            assert not re.search(
+                r"gh[opsur]_[A-Za-z0-9]{30}|github_pat_[A-Za-z0-9_]{30}|AIza[0-9A-Za-z_-]{30}|[\w.]+@gmail\.com",
+                text,
+            ), path

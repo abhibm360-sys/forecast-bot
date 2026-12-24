@@ -16,7 +16,11 @@ class Box:
 
     def __init__(self, opening=None, answers=None):
         self.calls, self.sources, self.answers = [], [], answers or {}
-        self._opening = [ToolResult("opening fact", [Source("https://a.example", "A")], True)] if opening is None else opening
+        self._opening = (
+            [ToolResult("opening fact", [Source("https://a.example", "A")], True)]
+            if opening is None
+            else opening
+        )
 
     def specs(self):
         return "web_search(query): search the web"
@@ -27,7 +31,9 @@ class Box:
 
     def call(self, name, args):
         self.calls.append((name, args))
-        result = self.answers.get(name, ToolResult(f"result of {name}", [Source(f"https://{name}.example", name)], True))
+        result = self.answers.get(
+            name, ToolResult(f"result of {name}", [Source(f"https://{name}.example", name)], True)
+        )
         self.sources += result.sources
         return result
 
@@ -56,13 +62,22 @@ DONE = {"notes": "enough", "done": True, "findings": ["It passed on 3 December [
 
 
 def run(question, model, box, clock, **kw):
-    return investigate(question("binary"), model, box, clock=clock, **{"turns": 5, "calls_per_turn": 4, "deadline": clock.time() + 600, **kw})
+    return investigate(
+        question("binary"),
+        model,
+        box,
+        clock=clock,
+        **{"turns": 5, "calls_per_turn": 4, "deadline": clock.time() + 600, **kw},
+    )
 
 
 def test_tools_run_and_results_come_back(question, clock):
     model, box = Model(ask("web_search", "news"), DONE), Box()
     research = run(question, model, box, clock)
-    assert box.calls == [("web_search", {"query": "web_search"}), ("news", {"query": "news"})]
+    assert sorted(box.calls, key=str) == [
+        ("news", {"query": "news"}),
+        ("web_search", {"query": "web_search"}),
+    ]
     last = model.seen[1][2][-1]["text"]
     assert "result of web_search" in last and "result of news" in last
     assert research.turns == 2 and research.model == "m1"
@@ -94,7 +109,7 @@ def test_a_page_cannot_close_the_untrusted_fence(question, clock):
 
 
 def test_turns_and_calls_are_capped(question, clock):
-    model, box = Model(ask(*["web_search"] * 9)), Box()
+    model, box = Model(ask(*"abcdefghi"), ask(*"jklmnopqr"), ask(*"stuvwxyz")), Box()
     research = run(question, model, box, clock, turns=3, calls_per_turn=2)
     assert len(model.seen) == 3 and len(box.calls) == 4, "nothing is looked up after the last turn"
     assert "last turn" in model.seen[2][2][-1]["text"].lower()
@@ -137,7 +152,9 @@ def test_repeated_identical_calls_are_not_run_twice(question, clock):
 
 
 def test_no_usable_source_means_no_forecast(question, clock):
-    box = Box(opening=[ToolResult("failed", [], False)], answers={"web_search": ToolResult("failed", [], False)})
+    box = Box(
+        opening=[ToolResult("failed", [], False)], answers={"web_search": ToolResult("failed", [], False)}
+    )
     with pytest.raises(ResearchFailed):
         run(question, Model(ask("web_search"), DONE), box, clock)
 
@@ -152,6 +169,15 @@ def test_no_model_at_all_is_an_error(question, clock):
         run(question, Model(NoModelAvailable("quota")), Box(), clock)
 
 
-@pytest.mark.parametrize("odd", [{"calls": "web_search"}, {"calls": [{"args": {}}]}, {"calls": [7]}, {"calls": [{"tool": "web_search", "args": "x"}]}, {}])
+@pytest.mark.parametrize(
+    "odd",
+    [
+        {"calls": "web_search"},
+        {"calls": [{"args": {}}]},
+        {"calls": [7]},
+        {"calls": [{"tool": "web_search", "args": "x"}]},
+        {},
+    ],
+)
 def test_odd_shapes_do_not_crash_the_loop(odd, question, clock):
     run(question, Model(odd, DONE), Box(), clock)

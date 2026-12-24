@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import socket
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -26,8 +27,25 @@ TYPES = ("binary", "multiple_choice", "numeric", "date", "discrete")
 def _no_real_network(monkeypatch):
     """Tests talk to 127.0.0.1 only: drop proxy settings and any real credentials."""
     for name in list(os.environ):
-        if name.upper().endswith("_PROXY") or name in ("METACULUS_TOKEN", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "MANTIC_TOKEN"):
+        if name.upper().endswith("_PROXY") or name in (
+            "METACULUS_TOKEN",
+            "GEMINI_API_KEY",
+            "OPENROUTER_API_KEY",
+            "MANTIC_TOKEN",
+        ):
             monkeypatch.delenv(name, raising=False)
+    real = socket.getaddrinfo
+
+    def local_only(host, *args, **kw):
+        if (
+            host in (None, "localhost")
+            or not any(c.isalpha() for c in str(host).split("%")[0].replace(":", ""))
+            or ":" in str(host)
+        ):
+            return real(host, *args, **kw)
+        raise socket.gaierror(f"tests may not look up {host}")
+
+    monkeypatch.setattr(socket, "getaddrinfo", local_only)
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
 

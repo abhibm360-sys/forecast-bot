@@ -16,6 +16,26 @@ from urllib.parse import parse_qs, urlsplit
 
 from server_rules import forecast_errors
 
+# The gateway in front of the real API sets every other question field to null and keeps its key
+# (Metaculus's docs/openapi.yml, "Field availability on posts and questions", 24 Dec 2026).
+ALWAYS_RETURNED = {
+    "id", "post_id", "title", "short_title", "label", "type", "status", "options", "group_variable", "group_rank",
+    "unit", "scaling", "open_upper_bound", "open_lower_bound", "inbound_outcome_count", "created_at", "open_time",
+    "cp_reveal_time", "spot_scoring_time", "scheduled_close_time", "actual_close_time", "scheduled_resolve_time",
+    "actual_resolve_time", "resolution_set_time", "include_bots_in_aggregates", "question_weight",
+    "default_score_type", "default_aggregation_method", "average_coverage", "my_forecasts",
+}  # fmt: skip
+QUESTION_TEXT = {"description", "resolution_criteria", "fine_print"}
+
+
+def hide_like_the_gateway(q: dict) -> dict:
+    """Text is shown while a question is open or once it was forecast, the resolution only then."""
+    forecast = bool((q.get("my_forecasts") or {}).get("latest"))
+    visible = ALWAYS_RETURNED | (QUESTION_TEXT if forecast or q.get("status") == "open" else set())
+    if forecast:
+        visible = visible | {"resolution"}
+    return {name: value if name in visible else None for name, value in q.items()}
+
 
 class DropConnection(Exception):
     """Raised by a fault to close the socket without answering."""
@@ -71,7 +91,7 @@ class FakeService:
 
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.httpd.daemon_threads = True
-        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        threading.Thread(target=self.httpd.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
 
     @property
     def url(self) -> str:
@@ -115,6 +135,9 @@ class FakeMetaculus(FakeService):
         self.accepted: list[dict] = []
         self.comments: list[dict] = []
         self.atomic_endpoint = True
+        self.comment_lookup = True
+        self.refusal = 401  # what a bad token gets; the gateway's documentation says 403
+        self.now = lambda: datetime.now(UTC)  # a simulation can put its own clock here
         self.report_forecasts = True  # False imitates a list that lags behind the bot's own submissions
         if posts:
             self.tournaments["test-cup"] = list(posts)
@@ -138,7 +161,7 @@ class FakeMetaculus(FakeService):
     # request handling ------------------------------------------------------------------
     def handle(self, req):
         if req["headers"].get("authorization") != f"Token {self.TOKEN}":
-            return 401, {"detail": "Invalid token."}
+            return self.refusal, {"detail": "Invalid token."}
         path, method = req["path"], req["method"]
         if path.endswith("/users/me/"):
             return 200, self.user
@@ -154,28 +177,41 @@ class FakeMetaculus(FakeService):
             offset = int(req["query"].get("offset", ["0"])[0])
             page = posts[offset : offset + limit]
             more = offset + limit < len(posts)
-            return 200, {"next": f"{self.url}/next" if more else None, "previous": None, "results": [self._view(p) for p in page]}
+            return 200, {
+                "next": f"{self.url}/next" if more else None,
+                "previous": None,
+                "results": [self._view(p) for p in page],
+            }
         if method == "GET" and (m := re.search(r"/posts/(\d+)/$", path)):
             post = next((p for ps in self.tournaments.values() for p in ps if p["id"] == int(m[1])), None)
-            return (200, self._view(post, True)) if post else (404, {"detail": "Post not found"})
+            return (200, self._view(post)) if post else (404, {"detail": "Post not found"})
         if method == "POST" and path.endswith("/questions/bulk-forecast-comment/"):
             if not self.atomic_endpoint:
                 return 404, {"detail": "Not found."}
             body = req["body"]
             errors = [e for f in body.get("forecasts", []) for e in self._check(f)]
-            errors += ["only private comments are allowed" for c in body.get("comments", []) if not c.get("is_private")]
+            errors += [
+                "only private comments are allowed"
+                for c in body.get("comments", [])
+                if not c.get("is_private")
+            ]
             if errors:
-                return 400, {"non_field_errors": errors}
+                return 400, errors
             self.accepted += body.get("forecasts", [])
             self.comments += body.get("comments", [])
             return 201, {}
         if method == "POST" and path.endswith("/questions/forecast/"):
             errors = [e for f in req["body"] for e in self._check(f)]
+            if closed := next((e for e in errors if "closed to forecasting" in e), None):
+                return 405, {"error": closed}
             if errors:
                 return 400, {"non_field_errors": errors}
             self.accepted += req["body"]
             return 201, {}
         if method == "GET" and path.endswith("/comments/"):
+            own = req["query"].get("author") == [str(self.user["id"])]
+            if not self.comment_lookup or not (own or req["query"].get("author_is_staff") == ["true"]):
+                return 403, {"detail": "Filter by your own user ID or by author_is_staff=true."}
             wanted = int(req["query"].get("post", ["0"])[0])
             mine = [c for c in self.comments if c["on_post"] == wanted and c.get("is_private")]
             return 200, {"next": None, "results": mine if req["query"].get("is_private") == ["true"] else []}
@@ -188,7 +224,7 @@ class FakeMetaculus(FakeService):
         _, question = self.find(forecast.get("question"))
         if question is None:
             return [f"question with id {forecast.get('question')} does not exist."]
-        if question["status"] != "open" or question["scheduled_close_time"] < datetime.now(UTC).isoformat():
+        if question["status"] != "open" or question["scheduled_close_time"] < self.now().isoformat():
             return [f"Question {question['id']} is already closed to forecasting !"]
         return forecast_errors(question, forecast)
 
@@ -197,14 +233,21 @@ class FakeMetaculus(FakeService):
         q = post.get("question") or (post.get("group_of_questions") or {}).get("questions", [{}])[0]
         return q.get("status")
 
-    def _view(self, post, detail=False):
+    def _view(self, post):
         post = json.loads(json.dumps(post))
-        subs = (post.get("group_of_questions") or {}).get("questions") or [post.get("question")]
+        group = post.get("group_of_questions") or {}
+        subs = group.get("questions") or [post.get("question")]
         for q in filter(None, subs):
-            mine = self.forecasts_for(q["id"])
-            if mine and (self.report_forecasts or detail == "always"):
-                entry = {"question_id": q["id"], "start_time": 1.0, "end_time": None, "forecast_values": [0.5, 0.5]}
+            mine = self.forecasts_for(q.get("id"))
+            if mine and self.report_forecasts:
+                entry = {
+                    "question_id": q["id"],
+                    "start_time": 1.0,
+                    "end_time": None,
+                    "forecast_values": [0.5, 0.5],
+                }
                 q["my_forecasts"] = {"history": [entry], "latest": entry, "score_data": {}}
+            q.update(hide_like_the_gateway(q))
         return post
 
 
@@ -223,12 +266,21 @@ def gemini_reply(text, *, prompt_tokens=100, output_tokens=50, thoughts=None, ch
 
 
 def gemini_429(kind="minute", retry="2s"):
-    quota = "GenerateRequestsPerDayPerProjectPerModel-FreeTier" if kind == "day" else "GenerateRequestsPerMinutePerProjectPerModel-FreeTier"
+    quota = (
+        "GenerateRequestsPerDayPerProjectPerModel-FreeTier"
+        if kind == "day"
+        else "GenerateRequestsPerMinutePerProjectPerModel-FreeTier"
+    )
     details = [
-        {"@type": "type.googleapis.com/google.rpc.QuotaFailure", "violations": [{"quotaId": quota, "quotaValue": "20"}]},
+        {
+            "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+            "violations": [{"quotaId": quota, "quotaValue": "20"}],
+        },
         {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": retry},
     ]
-    return 429, {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "quota", "details": details}}
+    return 429, {
+        "error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "quota", "details": details}
+    }
 
 
 class FakeLLM(FakeService):
@@ -244,14 +296,23 @@ class FakeLLM(FakeService):
     def handle(self, req):
         path = req["path"]
         if path.endswith("/models"):
-            return 200, {"models": [{"name": f"models/{m}", "supportedGenerationMethods": ["generateContent"]} for m in self.models]}
+            return 200, {
+                "models": [
+                    {"name": f"models/{m}", "supportedGenerationMethods": ["generateContent"]}
+                    for m in self.models
+                ]
+            }
         if m := re.search(r"/models/([^/:]+):generateContent$", path):
             if req["headers"].get("x-goog-api-key") != self.KEY:
                 return 403, {"error": {"code": 403, "message": "bad key"}}
             body = req["body"]
             prompt = "\n".join(p.get("text", "") for c in body["contents"] for p in c["parts"])
             answer = self.script(m[1], prompt, body)
-            return answer if isinstance(answer, tuple) else (200, answer if isinstance(answer, dict) else gemini_reply(answer))
+            return (
+                answer
+                if isinstance(answer, tuple)
+                else (200, answer if isinstance(answer, dict) else gemini_reply(answer))
+            )
         if path.endswith("/chat/completions"):
             body = req["body"]
             prompt = "\n".join(m["content"] for m in body["messages"])

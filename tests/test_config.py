@@ -19,6 +19,7 @@ def test_shipped_config_targets_the_right_contests():
     cfg = load_config(env={})
     enabled = [t.slug for t in cfg.tournaments if t.enabled]
     assert enabled == ["spring-futureeval-2027", "minibench"]
+    assert cfg.tournaments[0].project_id == 33232, "the number survives a change of the address"
     assert cfg.test_tournament == "bot-testing-area"
     mantic = [t for t in cfg.tournaments if t.platform == "mantic"]
     assert mantic and not any(t.enabled for t in mantic), "unverified terms, so it stays off"

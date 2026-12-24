@@ -29,7 +29,16 @@ def test_binary_answers_in_many_shapes(text, question):
 
 @pytest.mark.parametrize(
     "text",
-    ["", "no json here", '{"probability": null}', '{"probability": 1}', '{"probability": 140}', '{"probability": -0.2}', '{"p": 0.3}', '{"probability": "likely"}'],
+    [
+        "",
+        "no json here",
+        '{"probability": null}',
+        '{"probability": 1}',
+        '{"probability": 140}',
+        '{"probability": -0.2}',
+        '{"p": 0.3}',
+        '{"probability": "likely"}',
+    ],
 )
 def test_unclear_binary_answers_are_refused(text, question):
     """1 could mean 1% or 100%, so it is refused and the model is asked again."""
@@ -63,7 +72,9 @@ def test_multiple_choice_percentages_and_small_rounding_errors(question):
 
 def test_multiple_choice_names_may_differ_in_case_and_spacing(question):
     q = question("multiple_choice")
-    text = json.dumps({"probabilities": {f"  {o.upper()} ": p for o, p in zip(q.options, [0.2, 0.5, 0.3], strict=True)}})
+    text = json.dumps(
+        {"probabilities": {f"  {o.upper()} ": p for o, p in zip(q.options, [0.2, 0.5, 0.3], strict=True)}}
+    )
     assert list(parse_forecast(text, q).value) == list(q.options)
 
 
@@ -88,14 +99,22 @@ def percentiles(q, lo, hi):
 
 def test_numeric_percentiles_with_thousands_separators(question):
     q = replace(question("numeric"), range_min=0.0, range_max=2_000_000.0)
-    text = json.dumps({"percentiles": {k: f"{v:,.1f}" for k, v in percentiles(q, 500_000, 1_500_000).items()}})
+    text = json.dumps(
+        {"percentiles": {k: f"{v:,.1f}" for k, v in percentiles(q, 500_000, 1_500_000).items()}}
+    )
     got = parse_forecast(text, q)
     assert len(got.value) == 201 and got.value[100] == pytest.approx(0.5, abs=0.02)
 
 
 def test_numeric_tail_probabilities_are_used(question):
     q = replace(question("numeric"), range_min=0.0, range_max=100.0, open_lower=True, open_upper=True)
-    text = json.dumps({"probability_below_range": 0.0, "probability_above_range": "30%", "percentiles": percentiles(q, 40, 130)})
+    text = json.dumps(
+        {
+            "probability_below_range": 0.0,
+            "probability_above_range": "30%",
+            "percentiles": percentiles(q, 40, 130),
+        }
+    )
     assert 1 - parse_forecast(text, q).value[-1] == pytest.approx(0.30, abs=0.02)
 
 
@@ -118,7 +137,12 @@ def test_discrete_with_a_missing_outcome_is_refused(question):
 
 def test_date_percentiles(question):
     q = question("date")
-    text = json.dumps({"percentiles": {"10": "2031-01-01", "50": "2042-06-15", "90": "2065-12-31T00:00:00Z"}, "probability_above_range": 0.05})
+    text = json.dumps(
+        {
+            "percentiles": {"10": "2031-01-01", "50": "2042-06-15", "90": "2065-12-31T00:00:00Z"},
+            "probability_above_range": 0.05,
+        }
+    )
     got = parse_forecast(text, q)
     assert len(got.value) == 201 and got.value[0] == 0.0
 

@@ -9,7 +9,16 @@ import pytest
 from conftest import recorded_post
 from fakes import DropConnection, FakeMetaculus
 
-from forecast_bot.metaculus import AuthError, CommentMissing, Metaculus, NotOpen, ReadOnly, Rejected, Unavailable, UnknownTournament
+from forecast_bot.metaculus import (
+    AuthError,
+    CommentMissing,
+    Metaculus,
+    NotOpen,
+    ReadOnly,
+    Rejected,
+    Unavailable,
+    UnknownTournament,
+)
 
 YES_30 = {"probability_yes": 0.3}
 
@@ -51,7 +60,7 @@ def test_unreadable_posts_do_not_hide_the_others(api, metaculus):
     broken["id"] = 1
     broken["question"]["type"] = "essay"
     metaculus.tournaments["test-cup"].insert(0, broken)
-    metaculus.tournaments["test-cup"].insert(0, {"id": 2, "question": {"type": "binary"}})
+    metaculus.tournaments["test-cup"].insert(0, {"id": 2, "question": {"type": "binary", "status": "open"}})
     questions, skipped = api.open_questions("test-cup")
     assert len(questions) == 5 and len(skipped) == 2
 
@@ -62,17 +71,21 @@ def test_requests_to_the_site_are_spaced(api, clock):
     assert sum(clock.slept) >= 3
 
 
-def test_bad_token_and_unknown_tournament_are_named(metaculus, clock, api):
+@pytest.mark.parametrize("status", [401, 403])
+def test_bad_token_and_unknown_tournament_are_named(metaculus, clock, api, status):
+    metaculus.refusal = status
     with pytest.raises(AuthError):
-        Metaculus("wrong", base_url=metaculus.url + "/api", clock=clock).me()
+        Metaculus("wrong", base_url=metaculus.url + "/api", clock=clock).open_questions("test-cup")
     with pytest.raises(UnknownTournament):
         api.open_questions("not-published-yet")
 
 
 def test_submit_sends_forecast_and_private_comment_together(api, metaculus, binary):
     assert api.submit(binary, YES_30, "because") == "atomic"
-    assert metaculus.accepted == [{"question": binary.question_id, "source": "api", **YES_30}]
-    assert metaculus.comments == [{"on_post": binary.post_id, "text": "because", "is_private": True, "included_forecast": True}]
+    assert metaculus.accepted == [{"question": binary.question_id, **YES_30}]
+    assert metaculus.comments == [
+        {"on_post": binary.post_id, "text": "because", "is_private": True, "included_forecast": True}
+    ]
     assert metaculus.count("POST", "/") == 1
 
 
@@ -134,6 +147,77 @@ def test_a_comment_that_cannot_be_posted_is_reported_so_it_can_be_added_later(ap
     assert len(metaculus.comments) == 1
 
 
+def test_comments_are_looked_up_with_the_own_author_id(api, metaculus, binary):
+    """The gateway answers 403 to a comment search that does not name its own author."""
+    metaculus.atomic_endpoint = False
+    api.submit(binary, YES_30, "why")
+    lookups = [r["query"] for r in metaculus.requests if r["path"].endswith("/comments/")]
+    assert lookups and all(q["author"] == ["7"] and q["is_private"] == ["true"] for q in lookups)
+
+
+@pytest.mark.parametrize("hidden", ["account", "lookup"])
+def test_a_refused_lookup_does_not_cost_the_comment(api, metaculus, binary, hidden):
+    """Prizes need a comment on every forecast, so not being able to look is no reason to stay silent."""
+    metaculus.atomic_endpoint = False
+    if hidden == "account":
+        metaculus.fault("/users/me/", *[(403, {"detail": "not available"})] * 20)
+    else:
+        metaculus.comment_lookup = False
+    assert api.submit(binary, YES_30, "why") == "two-step"
+    assert [c["text"] for c in metaculus.comments] == ["why"]
+
+
+def test_an_unclear_comment_is_not_repeated_blindly(api, metaculus, binary):
+    metaculus.atomic_endpoint = metaculus.comment_lookup = False
+    metaculus.fault("/comments/create/", "store-then-drop")
+    with pytest.raises(CommentMissing):
+        api.submit(binary, YES_30, "why")
+    assert len(metaculus.comments) == 1 and len(metaculus.accepted) == 1
+
+
+def test_a_page_from_a_bot_wall_is_a_passing_problem(api, metaculus, binary):
+    wall = (
+        403,
+        b"<html><title>Just a moment...</title></html>",
+        {"Content-Type": "text/html; charset=UTF-8"},
+    )
+    metaculus.fault("bulk-forecast-comment", wall)
+    assert api.submit(binary, YES_30, "x") == "atomic"
+    metaculus.fault("/users/me/", *[wall] * 20)
+    with pytest.raises(Unavailable):
+        api.me()
+
+
+@pytest.mark.parametrize(
+    "status, body",
+    [
+        (400, ["Question 1 is already closed to forecasting."]),
+        (400, ["Question 1 is not open for forecasting yet."]),
+    ],
+)
+def test_the_combined_endpoint_says_that_a_question_is_not_open(api, metaculus, binary, status, body):
+    metaculus.fault("bulk-forecast-comment", (status, body))
+    with pytest.raises(NotOpen):
+        api.submit(binary, YES_30, "x")
+    assert metaculus.accepted == []
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "is already closed to forecasting !",
+        "is not scheduled for forecasting yet !",
+        "in any new wording",  # by its documentation, status 405 alone says it
+    ],
+)
+def test_the_forecast_endpoint_says_that_a_question_is_not_open(api, metaculus, binary, reason):
+    metaculus.atomic_endpoint = False
+    metaculus.fault("/questions/forecast/", (405, {"error": f"Question 1 {reason}"}))
+    with pytest.raises(NotOpen):
+        api.submit(binary, YES_30, "x")
+    assert metaculus.accepted == [] and metaculus.comments == []
+
+
 def test_a_question_that_closed_meanwhile_is_left_alone(api, metaculus, binary):
     _, raw = metaculus.find(binary.question_id)
     raw["status"] = "closed"
@@ -168,7 +252,11 @@ def test_every_recorded_type_is_accepted_through_the_real_request_path(api, meta
             payload = {"probability_yes_per_category": dict(zip(q.options, (0.2, 0.5, 0.3), strict=True))}
         else:
             span = q.range_max - q.range_min
-            payload = {"continuous_cdf": cdf_from_percentiles({p: q.range_min + p * span for p in (0.1, 0.5, 0.9)}, q)}
+            payload = {
+                "continuous_cdf": cdf_from_percentiles(
+                    {p: q.range_min + p * span for p in (0.1, 0.5, 0.9)}, q
+                )
+            }
         api.submit(q, payload, "x")
     assert len(metaculus.accepted) == 5
 
@@ -177,7 +265,9 @@ def test_group_members_share_a_post_but_are_tracked_separately(api, metaculus):
     base = recorded_post("binary")
     base["id"] = 900
     sub = base.pop("question")
-    base["group_of_questions"] = {"questions": [{**sub, "id": 901, "label": "A"}, {**sub, "id": 902, "label": "B"}]}
+    base["group_of_questions"] = {
+        "questions": [{**sub, "id": 901, "label": "A"}, {**sub, "id": 902, "label": "B"}]
+    }
     metaculus.tournaments["group"] = [base]
     a, b = api.open_questions("group")[0]
     api.submit(a, YES_30, "a")

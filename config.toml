@@ -1,0 +1,122 @@
+# Settings. Safe as shipped: only free model tiers are used and nothing can be charged.
+# Secrets are not set here; they come from GitHub Actions secrets (see README.md).
+
+test_tournament = "bot-testing-area"  # practice questions, used by the `test` command
+
+[forecast]
+min_members = 3            # with fewer usable forecasts the bot stays out of the question
+minutes_per_question = 15
+calls_per_turn = 5         # lookups the researcher may ask for in one model request
+binary_low = 0.02          # a published probability never leaves this range
+binary_high = 0.98
+option_floor = 0.01        # least probability for any multiple choice option
+max_attempts = 3           # failed tries before a question is dropped
+retry_minutes = 25         # wait after a failed try, longer after each further one
+max_run_minutes = 50
+expected_per_day = 8       # quota is kept back for this many new questions a day
+python = true              # let about half the forecasters calculate distributions in Google's sandbox
+
+[limits]
+max_usd = 0.0              # any reported cost above this stops the bot until it is raised by hand
+requests_per_run = 200
+requests_per_day = 600
+
+# Contests. Lower priority numbers are served first when quota is short.
+
+[[tournaments]]
+slug = "spring-futureeval-2027"  # $50,000 season, starts January 2027
+project_id = 33232               # from Metaculus's own template; used for the lookup
+priority = 1
+
+[[tournaments]]
+slug = "minibench"               # $1,000 every two weeks, always the current round
+priority = 2
+
+[[tournaments]]
+slug = "series-2"                # Mantic Crucible: same interface, but its entry terms were NOT verified
+platform = "mantic"
+priority = 3
+enabled = false
+
+# How much work goes into a question. The richest plan that the day's quota allows is used.
+# Requests per question = agents x (turns + 1) + readers.
+
+[[plans]]
+name = "full"
+agents = 2    # independent researchers, each of which also forecasts
+turns = 8
+readers = 3   # more forecasters who read all the research
+
+[[plans]]
+name = "standard"
+agents = 1
+turns = 8
+readers = 4
+
+[[plans]]
+name = "lean"
+agents = 1
+turns = 4
+readers = 2
+
+# Models, best first. `daily` is only a cautious first guess for planning: Google does not publish
+# the free quotas, so the bot learns them from the service's refusals.
+# Do not switch on billing for the Google project behind the key. Without billing, requests over the
+# free quota are refused; with billing, they are charged.
+
+[[models]]
+id = "gemini-helium"
+provider = "gemini"
+roles = ["agent", "forecast"]
+rpm = 5
+daily = 20
+thinking = "high"
+
+[[models]]
+id = "gemini-4-hydrogen"
+provider = "gemini"
+roles = ["agent", "forecast"]
+rpm = 5
+daily = 20
+thinking = "high"
+
+[[models]]
+id = "gemini-3.8-flash"
+provider = "gemini"
+roles = ["agent", "forecast"]
+rpm = 5
+daily = 20
+thinking = "high"
+
+[[models]]
+id = "gemini-3.6-flash"
+provider = "gemini"
+roles = ["agent", "forecast"]
+rpm = 5
+daily = 20
+thinking = "high"
+
+[[models]]
+id = "gemini-3.5-flash-lite"
+provider = "gemini"
+roles = ["forecast"]
+rpm = 10
+daily = 20
+thinking = "high"
+
+[[models]]
+id = "gemini-2.5-flash-lite"     # the only one with free Google Search, up to 500 requests a day
+provider = "gemini"
+roles = ["search"]
+rpm = 10
+daily = 500
+
+# With an OPENROUTER_API_KEY, free models from other makers can join. Only names ending in ":free"
+# are accepted. Pick current ones from https://openrouter.ai/models and add blocks like this:
+#
+# [[models]]
+# id = "maker/model-name:free"
+# provider = "openrouter"
+# roles = ["forecast"]
+# rpm = 10
+# daily = 40

@@ -69,9 +69,15 @@ def continuous_errors(cdf, bins, open_lower, open_upper) -> list[str]:
 def forecast_errors(question: dict, forecast: dict) -> list[str]:
     """Errors the server would return for one entry of the forecasts list."""
     kind = question["type"]
-    p, mc, cdf = (forecast.get(k) for k in ("probability_yes", "probability_yes_per_category", "continuous_cdf"))
+    p, mc, cdf = (
+        forecast.get(k) for k in ("probability_yes", "probability_yes_per_category", "continuous_cdf")
+    )
     if kind == "binary":
-        return ["Only probability_yes should be provided for binary questions"] if mc or cdf else binary_errors(p)
+        return (
+            ["Only probability_yes should be provided for binary questions"]
+            if mc or cdf
+            else binary_errors(p)
+        )
     if kind == "multiple_choice":
         if p or cdf:
             return ["Only probability_yes_per_category should be provided for multiple choice questions"]
