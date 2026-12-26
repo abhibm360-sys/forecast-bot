@@ -61,14 +61,20 @@ def check(cfg, clock: Clock | None = None) -> int:
 
     step("Metaculus", account)
     step("Free models", models)
-    step("Google Search", lambda: f"{len(llm.search('today in the news').sources)} sources found")
+    fatal = bad
+    # Google Search grounding is not free for new Google projects (Gemini 3 and later), so a failure here is a note,
+    # not a problem: the web_search tool falls back to a keyless search engine.
+    if any(m.id for m in cfg.models if "search" in m.roles):
+        step("Google Search", lambda: f"{len(llm.search('today in the news').sources)} sources found")
+    else:
+        log("SKIP     Google Search: no search model configured; web search uses the keyless engine")
     state.save()
     log(
         "Everything works."
         if not bad
         else f"{bad} problem(s). Search problems are not fatal: the bot has other sources."
     )
-    return 0 if not bad else 2
+    return 0 if not fatal else 2
 
 
 def main(argv: list[str] | None = None) -> int:

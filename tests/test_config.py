@@ -27,7 +27,7 @@ def test_shipped_config_targets_the_right_contests():
 
 def test_every_role_has_a_model_and_a_backup():
     cfg = load_config(env={})
-    for role, least in (("agent", 2), ("forecast", 3), ("search", 1)):
+    for role, least in (("agent", 2), ("forecast", 3)):   # no free Google Search grounding for new projects, so no search model
         assert sum(role in m.roles for m in cfg.models) >= least
 
 

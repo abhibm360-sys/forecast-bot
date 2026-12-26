@@ -104,12 +104,8 @@ rpm = 10
 daily = 20
 thinking = "high"
 
-[[models]]
-id = "gemini-3.5-flash-lite"     # Google Search grounding (gemini-2.5-flash-lite was retired for new users on 26 Dec 2026)
-provider = "gemini"
-roles = ["search"]
-rpm = 10
-daily = 500
+# Google Search grounding is not available on the free tier for Gemini 3 and later models, and the 2.5 models are
+# closed to new projects (Dec 2026), so no model carries the "search" role: web_search uses the keyless engine.
 
 # With an OPENROUTER_API_KEY, free models from other makers can join. Only names ending in ":free"
 # are accepted. Pick current ones from https://openrouter.ai/models and add blocks like this:

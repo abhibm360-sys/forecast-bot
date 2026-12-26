@@ -11,6 +11,7 @@ import pytest
 from conftest import TYPES, recorded_post
 from fakes import FakeLLM, FakeMetaculus, gemini_429, gemini_reply
 
+from forecast_bot.budget import Model
 from forecast_bot.config import load_config
 from forecast_bot.runner import run
 from forecast_bot.state import State
@@ -55,6 +56,9 @@ def world(metaculus, llm_server, clock, tmp_path):
     clock.t = datetime.now(UTC).timestamp()
     llm_server.script = scripted(metaculus)
     cfg = load_config(env={"METACULUS_TOKEN": FakeMetaculus.TOKEN, "GEMINI_API_KEY": FakeLLM.KEY})
+    # the shipped config has no search model (Google Search grounding is not free for new projects); the fake
+    # service grounds happily, so the tests keep one
+    cfg = replace(cfg, models=cfg.models + (Model("gemini-test-search", "gemini", ("search",), rpm=10, daily=500),))
     llm_server.models = [m.id for m in cfg.models if m.provider == "gemini"]
     cfg = replace(
         cfg,

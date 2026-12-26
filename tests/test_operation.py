@@ -14,11 +14,11 @@ from conftest import TYPES, recorded_post
 from fakes import FakeClock, FakeLLM, FakeMetaculus, gemini_429
 from test_runner import scripted
 
-from forecast_bot.budget import pacific_day
+from forecast_bot.budget import Model, pacific_day
 from forecast_bot.config import load_config
 from forecast_bot.runner import run
 
-SEARCH = "gemini-3.5-flash-lite"
+SEARCH = "gemini-test-search"
 
 
 def operate(tmp_path, *, days: float, per_day: int, quota: int, delivered: float, seed: int = 3) -> dict:
@@ -55,6 +55,7 @@ def operate(tmp_path, *, days: float, per_day: int, quota: int, delivered: float
             item["scheduled_resolve_time"] = (closes + timedelta(days=20)).isoformat()
         posts.append((opens, closes, post))
     cfg = load_config(env={"METACULUS_TOKEN": FakeMetaculus.TOKEN, "GEMINI_API_KEY": FakeLLM.KEY})
+    cfg = replace(cfg, models=cfg.models + (Model(SEARCH, "gemini", ("search",), rpm=10, daily=500),))
     llm.models = [m.id for m in cfg.models]
     cfg = replace(
         cfg,
