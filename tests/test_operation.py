@@ -18,7 +18,7 @@ from forecast_bot.budget import pacific_day
 from forecast_bot.config import load_config
 from forecast_bot.runner import run
 
-SEARCH = "gemini-2.5-flash-lite"
+SEARCH = "gemini-3.5-flash-lite"
 
 
 def operate(tmp_path, *, days: float, per_day: int, quota: int, delivered: float, seed: int = 3) -> dict:
